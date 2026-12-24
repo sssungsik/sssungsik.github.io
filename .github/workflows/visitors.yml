@@ -1,0 +1,54 @@
+# 저장소 sssungsik.github.io 의 .github/workflows/visitors.yml 로 올려서 사용
+# 매일 새벽, 블로그의 '어제 조회수'와 어제 발행한 글 수를 visitors.json 에 추가한다
+name: visitors
+
+on:
+  schedule:
+    - cron: '20 18 * * *' # 한국 시간 03:20
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 어제 조회수 기록
+        run: |
+          cat > "$RUNNER_TEMP/record.mjs" <<'EOF'
+          import fs from 'node:fs';
+          const BLOG = 'https://sssungsik.tistory.com';
+          const FILE = 'visitors.json';
+          const kst = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 10);
+          const get = async (url) => {
+            const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+            if (!r.ok) throw new Error(`${url} 응답 ${r.status}`);
+            return r.text();
+          };
+
+          const day = kst(Date.now() - 864e5);
+          const m = (await get(BLOG)).match(/data-yesterday="([\d,]+)"/);
+          if (!m) throw new Error('조회수를 찾지 못했습니다. 새 스킨이 적용됐는지 확인하세요.');
+          const v = Number(m[1].replaceAll(',', ''));
+
+          const rss = await get(`${BLOG}/rss`);
+          const items = rss.split('<item>').slice(1).map((x) => x.match(/<pubDate>(.*?)<\/pubDate>/)?.[1]);
+          const p = items.filter((x) => x && kst(Date.parse(x)) === day).length;
+
+          const list = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : [];
+          const next = list.filter((x) => x.d !== day).concat({ d: day, v, p }).sort((a, b) => (a.d < b.d ? -1 : 1));
+          fs.writeFileSync(FILE, '[\n' + next.map((x) => JSON.stringify(x)).join(',\n') + '\n]\n');
+          console.log(day, v, p);
+          EOF
+          node "$RUNNER_TEMP/record.mjs"
+
+      - name: 저장
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add visitors.json
+          git diff --cached --quiet || git commit -m "조회수 기록"
+          git push
