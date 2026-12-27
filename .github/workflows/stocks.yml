@@ -1,0 +1,69 @@
+# 저장소 sssungsik.github.io 의 .github/workflows/stocks.yml 로 올려서 사용
+# 평일 오후, 금융위원회 주식시세정보(공공데이터포털)에서 최근 한 달 시세를 받아 stocks.json 에 저장한다
+# 인증키: 저장소 Settings > Secrets and variables > Actions 에 DATA_GO_KR_KEY 로 등록
+name: stocks
+
+on:
+  schedule:
+    - cron: '30 5,9 * * 1-5' # 한국 시간 평일 14:30, 18:30 (데이터는 다음 영업일 13시 이후 제공)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 시세 받기
+        env:
+          KEY: ${{ secrets.DATA_GO_KR_KEY }}
+        run: |
+          cat > "$RUNNER_TEMP/stocks.mjs" <<'EOF'
+          import fs from 'node:fs';
+          // 종목을 바꾸려면 여기만 고친다
+          const STOCKS = [['005930', '삼성전자'], ['000660', 'SK하이닉스'], ['005380', '현대차']];
+          const API = 'https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3';
+
+          const raw = (process.env.KEY || '').trim();
+          if (!raw) throw new Error('DATA_GO_KR_KEY 가 등록되지 않았습니다.');
+          // 포털의 Encoding 키와 Decoding 키 중 어느 것을 넣어도 되게 한다
+          const key = raw.includes('%') ? raw : encodeURIComponent(raw);
+          const ymd = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 10).replaceAll('-', '');
+          const begin = ymd(Date.now() - 45 * 864e5);
+
+          const stocks = [];
+          for (const [code, name] of STOCKS) {
+            const r = await fetch(`${API}?serviceKey=${key}&resultType=json&numOfRows=60&pageNo=1&srtnCd=${code}&beginBasDt=${begin}`);
+            const text = await r.text();
+            let body;
+            try { const j = JSON.parse(text); body = (j.response ?? j).body; } catch {}
+            const rows = [].concat(body?.items?.item ?? [])
+              .filter((x) => String(x.srtnCd).endsWith(code) && Number(x.clpr) > 0)
+              .sort((a, b) => (String(a.basDt) < String(b.basDt) ? -1 : 1));
+            if (rows.length < 2) throw new Error(`${name} 시세를 받지 못했습니다 (응답 ${r.status}): ${text.slice(0, 300)}`);
+            const now = rows.at(-1), prev = rows.at(-2);
+            stocks.push({
+              code, name,
+              date: String(now.basDt).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3'),
+              price: Number(now.clpr), rate: Number(now.fltRt),
+              vol: Number(now.trqu), prevVol: Number(prev.trqu),
+              closes: rows.slice(-22).map((x) => Number(x.clpr)),
+            });
+            console.log(name, stocks.at(-1).date, stocks.at(-1).price, stocks.at(-1).rate);
+          }
+          fs.writeFileSync('stocks.json', '[\n' + stocks.map((x) => JSON.stringify(x)).join(',\n') + '\n]\n');
+          EOF
+          node "$RUNNER_TEMP/stocks.mjs"
+
+      - name: 저장
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add stocks.json
+          git diff --cached --quiet && exit 0
+          git commit -m "주식 시세"
+          git pull --rebase
+          git push
