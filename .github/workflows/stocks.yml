@@ -1,6 +1,6 @@
 # 저장소 sssungsik.github.io 의 .github/workflows/stocks.yml 로 올려서 사용
 # 평일 오후, 공공데이터포털에서 시세를 받아 저장한다
-#   금융위원회_주식시세정보 -> stocks.json (관심 종목)
+#   금융위원회_주식시세정보 -> stocks.json (관심 종목), charts.json (현재가 차트 2년치)
 #   금융위원회_지수시세정보 -> indices.json (시장동향). 포털에서 이 서비스도 활용신청해야 한다
 # 인증키: 저장소 Settings > Secrets and variables > Actions 에 DATA_GO_KR_KEY 로 등록
 name: stocks
@@ -34,11 +34,11 @@ jobs:
           // 포털의 Encoding 키와 Decoding 키 중 어느 것을 넣어도 되게 한다
           const key = raw.includes('%') ? raw : encodeURIComponent(raw);
           const ymd = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 10).replaceAll('-', '');
-          const begin = ymd(Date.now() - 45 * 864e5);
+          const begin = ymd(Date.now() - 735 * 864e5);
 
-          const stocks = [];
+          const stocks = [], charts = [];
           for (const [code, name] of STOCKS) {
-            const r = await fetch(`${API}?serviceKey=${key}&resultType=json&numOfRows=60&pageNo=1&srtnCd=${code}&beginBasDt=${begin}`);
+            const r = await fetch(`${API}?serviceKey=${key}&resultType=json&numOfRows=600&pageNo=1&srtnCd=${code}&beginBasDt=${begin}`);
             const text = await r.text();
             let body;
             try { const j = JSON.parse(text); body = (j.response ?? j).body; } catch {}
@@ -54,10 +54,13 @@ jobs:
               vol: Number(now.trqu), prevVol: Number(prev.trqu),
               closes: rows.slice(-22).map((x) => Number(x.clpr)),
             });
-            console.log(name, stocks.at(-1).date, stocks.at(-1).price, stocks.at(-1).rate);
+            // 하루 한 줄: [날짜, 시가, 고가, 저가, 종가, 거래량]. 거래정지일은 시가·고가·저가가 0이라 종가로 채운다
+            charts.push({ code, name, market: now.mrktCtg ?? '', rows: rows.map((x) => [String(x.basDt), ...[x.mkp, x.hipr, x.lopr].map((v) => Number(v) || Number(x.clpr)), Number(x.clpr), Number(x.trqu)]) });
+            console.log(name, rows.length + '일', stocks.at(-1).date, stocks.at(-1).price, stocks.at(-1).rate);
           }
           const save = (file, list) => fs.writeFileSync(file, '[\n' + list.map((x) => JSON.stringify(x)).join(',\n') + '\n]\n');
           save('stocks.json', stocks);
+          save('charts.json', charts);
 
           // 시장동향 지수: [화면 이름, 포털 지수명]. 실패해도 종목 시세는 저장되게 경고만 남긴다
           const INDICES = [['코스피', '코스피'], ['코스닥', '코스닥'], ['코스피200', '코스피 200'], ['KRX100', 'KRX 100']];
@@ -91,7 +94,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add stocks.json
+          git add stocks.json charts.json
           if [ -f indices.json ]; then git add indices.json; fi
           git diff --cached --quiet && exit 0
           git commit -m "주식 시세"
