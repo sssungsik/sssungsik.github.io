@@ -1,8 +1,9 @@
 # 저장소 sssungsik.github.io 의 .github/workflows/stocks.yml 로 올려서 사용
 # 평일 오후, 공공데이터포털에서 시세를 받아 저장한다
 #   금융위원회_주식시세정보 -> stocks.json (관심 종목), charts.json (현재가 차트 2년치)
+#   OpenDART 공시검색, 금융위원회_주식배당정보 -> info.json (현재가의 공시, 배당 탭)
 #   금융위원회_지수시세정보 -> indices.json (시장동향). 포털에서 이 서비스도 활용신청해야 한다
-# 인증키: 저장소 Settings > Secrets and variables > Actions 에 DATA_GO_KR_KEY 로 등록
+# 인증키: 저장소 Settings > Secrets and variables > Actions 에 DATA_GO_KR_KEY(공공데이터포털), DART_KEY(OpenDART) 로 등록
 name: stocks
 
 on:
@@ -22,6 +23,7 @@ jobs:
       - name: 시세 받기
         env:
           KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          DART_KEY: ${{ secrets.DART_KEY }}
         run: |
           cat > "$RUNNER_TEMP/stocks.mjs" <<'EOF'
           import fs from 'node:fs';
@@ -62,6 +64,61 @@ jobs:
           save('stocks.json', stocks);
           save('charts.json', charts);
 
+          // 공시와 배당: 실패한 항목은 지난 값을 그대로 두고 경고만 남긴다
+          const CORP = { '005930': '00126380', '000660': '00164779', '005380': '00164742' }; // OpenDART 고유번호
+          const DIVIDEND_API = 'https://apis.data.go.kr/1160100/GetStocDiviInfoService_V2/getDiviInfo_V2';
+          const dartKey = (process.env.DART_KEY || '').trim();
+          const dart = async (path, query) => {
+            if (!dartKey) throw new Error('DART_KEY 가 등록되지 않았습니다.');
+            const r = await fetch(`https://opendart.fss.or.kr/api/${path}.json?${new URLSearchParams({ crtfc_key: dartKey, ...query })}`, { signal: AbortSignal.timeout(20000) });
+            const j = await r.json();
+            if (j.status !== '000' && j.status !== '013') throw new Error(`OpenDART ${j.status} ${j.message}`); // 013 = 조회된 데이터 없음
+            return j;
+          };
+          let old = [];
+          try { old = JSON.parse(fs.readFileSync('info.json', 'utf8')); } catch {}
+          const info = [];
+          for (const [code, name] of STOCKS) {
+            const one = { code, name, filings: null, dividends: null, ...old.find((x) => x.code === code) };
+            const warn = (what, e) => console.log(`::warning::${name} ${what}을(를) 받지 못했습니다. ${e.message}`);
+            try {
+              const list = (await dart('list', { corp_code: CORP[code], bgn_de: ymd(Date.now() - 180 * 864e5), end_de: ymd(Date.now()), page_count: 100 })).list ?? [];
+              if (list.some((x) => x.stock_code !== code)) throw new Error('고유번호가 다른 회사입니다.');
+              // [접수일, 제목, 제출인, 접수번호]
+              one.filings = list.slice(0, 30).map((x) => [x.rcept_dt, x.report_nm.replace(/\s+/g, ' ').trim(), x.flr_nm, x.rcept_no]);
+              console.log(name, '공시', one.filings.length + '건');
+            } catch (e) { warn('공시', e); }
+            try {
+              const company = await dart('company', { corp_code: CORP[code] });
+              const crno = String(company.jurir_no ?? '').replace(/\D/g, '');
+              if (company.stock_code !== code || !crno) throw new Error('법인등록번호를 찾지 못했습니다.');
+              const items = [];
+              for (let page = 1; page <= 10; page++) {
+                const r = await fetch(`${DIVIDEND_API}?serviceKey=${key}&resultType=json&numOfRows=500&pageNo=${page}&crno=${crno}`, { signal: AbortSignal.timeout(30000) });
+                const text = await r.text();
+                let body;
+                try { const j = JSON.parse(text); body = (j.response ?? j).body; } catch {}
+                if (!body) throw new Error(`응답 ${r.status}: ${text.slice(0, 300).replace(/\s+/g, ' ')}`);
+                const got = [].concat(body.items?.item ?? []);
+                items.push(...got);
+                if (!got.length || items.length >= Number(body.totalCount)) break;
+              }
+              // 보통주 현금배당만, 기준일마다 한 줄: [기준일, 1주당 배당금, 지급일]
+              const byDate = new Map();
+              items.sort((a, b) => (String(a.basDt) < String(b.basDt) ? -1 : 1));
+              for (const x of items) {
+                const day = String(x.dvdnBasDt ?? ''), amount = Number(x.stckGenrDvdnAmt), pay = String(x.cashDvdnPayDt ?? '');
+                if (/우선/.test(x.scrsItmsKcdNm ?? '') || /우B?$|우선/.test((x.isinCdNm ?? '').trim()) || !/^20\d{6}$/.test(day) || !(amount > 0)) continue;
+                byDate.set(day, [day, amount, /^20\d{6}$/.test(pay) ? pay : '']);
+              }
+              if (items.length && !byDate.size) throw new Error('배당 항목을 해석하지 못했습니다: ' + JSON.stringify(items.at(-1)).slice(0, 600));
+              one.dividends = [...byDate.values()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 12);
+              console.log(name, '배당', one.dividends.length + '건', JSON.stringify(one.dividends[0] ?? ''));
+            } catch (e) { warn('배당', e); }
+            info.push(one);
+          }
+          save('info.json', info);
+
           // 시장동향 지수: [화면 이름, 포털 지수명]. 실패해도 종목 시세는 저장되게 경고만 남긴다
           const INDICES = [['코스피', '코스피'], ['코스닥', '코스닥'], ['코스피200', '코스피 200'], ['KRX100', 'KRX 100']];
           const INDEX_API = 'https://apis.data.go.kr/1160100/GetMarketIndexInfoService_V3/getStockMarketIndex_V3';
@@ -94,7 +151,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add stocks.json charts.json
+          git add stocks.json charts.json info.json
           if [ -f indices.json ]; then git add indices.json; fi
           git diff --cached --quiet && exit 0
           git commit -m "주식 시세"
