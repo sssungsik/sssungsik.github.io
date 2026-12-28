@@ -12,9 +12,14 @@ on:
     - cron: '17 20-23 * * 0-4' # 한국 시간 평일 05:17, 06:17, 07:17, 08:17
     - cron: '17 0,1,4,5,9 * * 1-5' # 한국 시간 평일 09:17, 10:17, 13:17, 14:17, 18:17
   workflow_dispatch:
+    inputs:
+      attempt:
+        description: 몇 번째 실행인지 (그대로 두면 된다)
+        default: '1'
 
 permissions:
   contents: write
+  actions: write # 실패했을 때 다시 실행하는 데 쓴다
 
 jobs:
   record:
@@ -173,3 +178,13 @@ jobs:
           git commit -m "주식 시세"
           git pull --rebase
           git push
+
+      # 포털 연결은 GitHub 서버에 따라 막힐 때가 있다. 새로 실행하면 다른 서버가 배정되므로 최대 4번까지 다시 실행한다
+      - name: 다른 서버에서 다시 실행
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ inputs.attempt || '1' }}
+        run: |
+          if [ "$N" -ge 4 ]; then echo "4번 모두 실패했습니다. 다음 예약 때 다시 시도합니다."; exit 0; fi
+          gh workflow run stocks.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f attempt="$((N + 1))"
