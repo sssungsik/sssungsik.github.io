@@ -1,5 +1,7 @@
 # 저장소 sssungsik.github.io 의 .github/workflows/stocks.yml 로 올려서 사용
-# 평일 오후, 금융위원회 주식시세정보(공공데이터포털)에서 최근 한 달 시세를 받아 stocks.json 에 저장한다
+# 평일 오후, 공공데이터포털에서 시세를 받아 저장한다
+#   금융위원회_주식시세정보 -> stocks.json (관심 종목)
+#   금융위원회_지수시세정보 -> indices.json (시장동향). 포털에서 이 서비스도 활용신청해야 한다
 # 인증키: 저장소 Settings > Secrets and variables > Actions 에 DATA_GO_KR_KEY 로 등록
 name: stocks
 
@@ -54,7 +56,34 @@ jobs:
             });
             console.log(name, stocks.at(-1).date, stocks.at(-1).price, stocks.at(-1).rate);
           }
-          fs.writeFileSync('stocks.json', '[\n' + stocks.map((x) => JSON.stringify(x)).join(',\n') + '\n]\n');
+          const save = (file, list) => fs.writeFileSync(file, '[\n' + list.map((x) => JSON.stringify(x)).join(',\n') + '\n]\n');
+          save('stocks.json', stocks);
+
+          // 시장동향 지수: [화면 이름, 포털 지수명]. 실패해도 종목 시세는 저장되게 경고만 남긴다
+          const INDICES = [['코스피', '코스피'], ['코스닥', '코스닥'], ['코스피200', '코스피 200'], ['KRX100', 'KRX 100']];
+          const INDEX_API = 'https://apis.data.go.kr/1160100/GetMarketIndexInfoService_V3/getStockMarketIndex_V3';
+          try {
+            const indices = [];
+            for (const [name, idxNm] of INDICES) {
+              const r = await fetch(`${INDEX_API}?serviceKey=${key}&resultType=json&numOfRows=60&pageNo=1&idxNm=${encodeURIComponent(idxNm)}&beginBasDt=${ymd(Date.now() - 20 * 864e5)}`);
+              const text = await r.text();
+              let body;
+              try { const j = JSON.parse(text); body = (j.response ?? j).body; } catch {}
+              const now = [].concat(body?.items?.item ?? [])
+                .filter((x) => x.idxNm === idxNm && Number(x.clpr) > 0)
+                .sort((a, b) => (String(a.basDt) < String(b.basDt) ? -1 : 1)).at(-1);
+              if (!now) throw new Error(`${name} (응답 ${r.status}): ${text.slice(0, 300).replace(/\s+/g, ' ')}`);
+              indices.push({
+                name, date: String(now.basDt).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3'),
+                price: Number(now.clpr), diff: Number(now.vs), rate: Number(now.fltRt),
+                high: Number(now.hipr), low: Number(now.lopr), amount: Number(now.trPrc),
+              });
+              console.log(name, indices.at(-1).date, indices.at(-1).price, indices.at(-1).rate);
+            }
+            save('indices.json', indices);
+          } catch (e) {
+            console.log('::warning::지수를 받지 못했습니다. 포털에서 금융위원회_지수시세정보를 활용신청했는지 확인하세요. ' + e.message);
+          }
           EOF
           node "$RUNNER_TEMP/stocks.mjs"
 
@@ -63,6 +92,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add stocks.json
+          if [ -f indices.json ]; then git add indices.json; fi
           git diff --cached --quiet && exit 0
           git commit -m "주식 시세"
           git pull --rebase
