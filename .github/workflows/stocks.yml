@@ -35,6 +35,20 @@ jobs:
           if (!raw) throw new Error('DATA_GO_KR_KEY 가 등록되지 않았습니다.');
           // 포털의 Encoding 키와 Decoding 키 중 어느 것을 넣어도 되게 한다
           const key = raw.includes('%') ? raw : encodeURIComponent(raw);
+          // 연결이 안 되거나 응답이 없으면 10초, 20초, 30초 쉬고 다시 시도한다
+          const fetch = async (url) => {
+            for (let n = 1; ; n++) {
+              try {
+                const r = await globalThis.fetch(url, { signal: AbortSignal.timeout(30000) });
+                const text = await r.text();
+                return { status: r.status, text: async () => text, json: async () => JSON.parse(text) };
+              } catch (e) {
+                if (n === 4) throw e;
+                console.log(`연결 실패 ${n}번째 (${e.cause?.code ?? e.name}), ${n * 10}초 뒤 다시 시도`);
+                await new Promise((ok) => setTimeout(ok, n * 10000));
+              }
+            }
+          };
           const ymd = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 10).replaceAll('-', '');
           const begin = ymd(Date.now() - 735 * 864e5);
 
@@ -70,7 +84,7 @@ jobs:
           const dartKey = (process.env.DART_KEY || '').trim();
           const dart = async (path, query) => {
             if (!dartKey) throw new Error('DART_KEY 가 등록되지 않았습니다.');
-            const r = await fetch(`https://opendart.fss.or.kr/api/${path}.json?${new URLSearchParams({ crtfc_key: dartKey, ...query })}`, { signal: AbortSignal.timeout(20000) });
+            const r = await fetch(`https://opendart.fss.or.kr/api/${path}.json?${new URLSearchParams({ crtfc_key: dartKey, ...query })}`);
             const j = await r.json();
             if (j.status !== '000' && j.status !== '013') throw new Error(`OpenDART ${j.status} ${j.message}`); // 013 = 조회된 데이터 없음
             return j;
@@ -94,7 +108,7 @@ jobs:
               if (company.stock_code !== code || !crno) throw new Error('법인등록번호를 찾지 못했습니다.');
               const items = [];
               for (let page = 1; page <= 10; page++) {
-                const r = await fetch(`${DIVIDEND_API}?serviceKey=${key}&resultType=json&numOfRows=500&pageNo=${page}&crno=${crno}`, { signal: AbortSignal.timeout(30000) });
+                const r = await fetch(`${DIVIDEND_API}?serviceKey=${key}&resultType=json&numOfRows=500&pageNo=${page}&crno=${crno}`);
                 const text = await r.text();
                 let body;
                 try { const j = JSON.parse(text); body = (j.response ?? j).body; } catch {}
